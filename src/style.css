@@ -1,0 +1,194 @@
+:root {
+  color-scheme: light;
+  --bg: #f3ecdf;
+  --ink: #241c16;
+  --muted: #6d5e52;
+  --card: #fffaf3;
+  --line: #e3d5c4;
+  --accent: #b5522a;
+  --accent-ink: #fff8f3;
+  --warn: #8d3b16;
+  --warn-bg: #fde7d4;
+  --study: #1f5c45;
+  --study-bg: #e5f2ea;
+  --guide: #24507a;
+  --guide-bg: #e6eef6;
+  --assume: #6a4b16;
+  --assume-bg: #f8efd4;
+  --shadow: 0 16px 40px rgba(60, 36, 16, 0.06);
+  font-family: "Iowan Old Style", "Palatino Linotype", Palatino, "Songti SC", "PingFang SC", serif;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background:
+    radial-gradient(circle at top left, rgba(181, 82, 42, 0.08), transparent 32rem),
+    var(--bg);
+  color: var(--ink);
+}
+
+button, input, select { font: inherit; color: inherit; }
+
+button { cursor: pointer; }
+
+main {
+  width: min(760px, calc(100% - 32px));
+  margin: 0 auto;
+  padding: 40px 0 64px;
+}
+
+header h1 {
+  margin: 0;
+  font-size: 2.6rem;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+}
+
+.eyebrow, .lede, .hint, footer { color: var(--muted); }
+
+.eyebrow {
+  margin: 0 0 8px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  font-family: "Avenir Next", "PingFang SC", sans-serif;
+  font-size: 0.78rem;
+}
+
+.lede { max-width: 40rem; line-height: 1.6; }
+
+section {
+  margin-top: 22px;
+  padding: 22px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  box-shadow: var(--shadow);
+}
+
+h2 {
+  margin: 0 0 14px;
+  font-size: 1.25rem;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 14px;
+}
+
+label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-family: "Avenir Next", "PingFang SC", sans-serif;
+  font-size: 0.92rem;
+}
+
+.check {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+input, select {
+  width: 100%;
+  padding: 10px 12px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+input[type="checkbox"] {
+  width: auto;
+  padding: 0;
+}
+
+input:focus, select:focus {
+  outline: 2px solid rgba(181, 82, 42, 0.35);
+  border-color: var(--accent);
+}
+
+.windows, .records, .plan { display: grid; gap: 10px; }
+
+.window-row, .record, .card {
+  display: grid;
+  gap: 10px;
+  align-items: center;
+}
+
+.window-row {
+  grid-template-columns: 1fr auto 1fr auto;
+}
+
+.record, .card {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff;
+}
+
+.record { grid-template-columns: 1fr auto; }
+
+.actions, .add-row, .when {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: end;
+}
+
+.add-row { margin-top: 12px; }
+
+button.primary, button.ghost, button.warn {
+  border-radius: 999px;
+  padding: 10px 14px;
+  border: 1px solid transparent;
+}
+
+button.primary { background: var(--accent); color: var(--accent-ink); }
+
+button.ghost, button.warn {
+  background: transparent;
+  border-color: var(--line);
+}
+
+button.warn { color: var(--warn); }
+
+.time {
+  font-variant-numeric: tabular-nums;
+  font-size: 1.15rem;
+}
+
+.badges, .grades { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.badge, .grade {
+  font-family: "Avenir Next", "PingFang SC", sans-serif;
+  font-size: 0.78rem;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #f3ebe1;
+}
+
+.badge.warn { background: var(--warn-bg); color: var(--warn); }
+
+.grade.study { background: var(--study-bg); color: var(--study); }
+.grade.guideline { background: var(--guide-bg); color: var(--guide); }
+.grade.assumption { background: var(--assume-bg); color: var(--assume); }
+
+.reason, .source-line, footer { line-height: 1.55; }
+
+.source-line { margin: 8px 0 0; font-size: 0.92rem; }
+
+.empty {
+  margin: 0;
+  color: var(--muted);
+}
+
+footer { margin-top: 22px; font-size: 0.92rem; }
+
+@media (max-width: 640px) {
+  .grid, .window-row, .record { grid-template-columns: 1fr; }
+  header h1 { font-size: 2.1rem; }
+}
