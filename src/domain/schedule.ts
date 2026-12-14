@@ -1,4 +1,16 @@
-import type { Events, Pet, PlanItem, Purpose, TimeWindow } from "./types"
+import {
+  dailyEnergyKcal,
+  dailyWaterMl,
+  foodEnergy,
+  formatRange,
+  formatSpan,
+  gramsForKcal,
+  loggedWaterMl,
+  mealsPerDay,
+  remainingMealGrams,
+  servingOf,
+} from "./care"
+import type { Events, Food, Pet, PlanItem, Purpose, TimeWindow } from "./types"
 
 type Interval = { start: Date; end: Date }
 
@@ -42,6 +54,8 @@ export function planNext24Hours(
   pet: Pet,
   windows: TimeWindow[],
   events: Events,
+  food: Food | null = null,
+  skips: string[] = [],
 ): PlanItem[] {
   const horizon = new Date(now.getTime() + DAY)
   const spans = materializeWindows(windows, now, horizon)
@@ -50,11 +64,13 @@ export function planNext24Hours(
 
   raw.push(...peeItems(now, horizon, pet, events, spans, gaps))
   raw.push(...waterItems(now, horizon, pet, events, spans))
+  raw.push(...careItems(now, horizon, pet, events, spans, food))
   raw.push(...poopItems(now, horizon, events, spans))
-  raw.push(...exerciseItems(now, horizon, pet, spans))
+  raw.push(...exerciseItems(now, horizon, pet, events, spans))
   markMissingPoop(now, events, raw)
+  deferSkipped(raw, skips, spans, now, horizon)
 
-  return finalize(raw)
+  return finalize(raw, spans)
     .filter((item) => item.at.getTime() >= now.getTime() && item.at.getTime() <= horizon.getTime())
     .map(toPlan)
 }
@@ -94,11 +110,22 @@ function peeItems(
       (span) => nextDue.getTime() > span.start.getTime() && nextDue.getTime() < span.end.getTime(),
     )
     if (gap) {
+      const evening = nextEveningWindow(dueFrom, gap, spans, now, horizon)
+      if (evening) {
+        items.push(peeRaw(evening, nextDue, false, pet, false))
+        prev = evening
+        continue
+      }
       const morning: Date = gap.end
-      if (morning.getTime() - prev.getTime() <= nightMaxMs + 1000) {
+      if (nightCanWaitUntilMorning(pet, gap)) {
         if (morning.getTime() > horizon.getTime()) break
         if (morning.getTime() > now.getTime()) {
-          items.push(peeRaw(morning, morning, false, pet, false))
+          const morningPee = peeRaw(morning, morning, false, pet, false)
+          if (nightIsABitLong(pet, gap)) {
+            morningPee.reason = "夜里略长于 8 小时。"
+            morningPee.ruleIds.push("pee-night-grace")
+          }
+          items.push(morningPee)
           prev = morning
           continue
         }
@@ -145,6 +172,7 @@ function waterItems(
     const drunk = new Date(water.at)
     const opening = nextWindowStart(drunk, spans, now, horizon)
     if (!opening) continue
+    if (peedBetween(events, drunk, opening)) continue
     items.push({
       at: opening,
       idealAt: opening,
@@ -152,7 +180,7 @@ function waterItems(
       outsideWindow: false,
       priorityPoopCheck: false,
       ruleIds: ["water-after", peeRule(pet)],
-      reason: `${peeCore(pet)}喝过水之后，在下一次空档再给一次撒尿机会（OSU、AKC、VCA）。记录里没有体积，次数不改变小时间隔。多尿通常要看每天是否超过约 45 ml/kg（Osborne, 2014）。${maleNote(pet)}`,
+      reason: "喝过水之后，下一档再撒尿。",
     })
   }
   return items
@@ -161,15 +189,21 @@ function waterItems(
 function poopItems(now: Date, horizon: Date, events: Events, spans: Interval[]): Raw[] {
   const meals = upcomingMeals(events, now, horizon)
   const items: Raw[] = []
+  const poopsToday = events.walks.filter((walk) => {
+    const time = new Date(walk.at)
+    return walk.pooped && time.getTime() <= now.getTime() && time.getTime() >= now.getTime() - DAY
+  }).length
+  if (poopsToday >= 2) return items
 
   if (meals.length === 0) {
-    for (const slot of genericSlots(spans, now, horizon, 2)) {
+    for (const slot of genericSlots(spans, now, horizon, 2 - poopsToday)) {
       items.push(poopRaw(slot, slot, false, "none"))
     }
     return items
   }
 
   for (const meal of meals) {
+    if (poopedAfter(events, meal, now)) continue
     const placed = placeAfterMeal(meal, spans, now, horizon)
     if (placed) items.push(poopRaw(placed.at, placed.ideal, placed.outside, "meal"))
   }
@@ -185,8 +219,15 @@ function poopItems(now: Date, horizon: Date, events: Events, spans: Interval[]):
   return items
 }
 
-function exerciseItems(now: Date, horizon: Date, pet: Pet, spans: Interval[]): Raw[] {
-  const count = pet.energy === "high" ? 3 : 2
+function exerciseItems(now: Date, horizon: Date, pet: Pet, events: Events, spans: Interval[]): Raw[] {
+  const target = pet.energy === "high" ? 3 : 2
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+  const walked = events.walks.filter((walk) => {
+    const time = new Date(walk.at)
+    return time.getTime() >= start.getTime() && time.getTime() <= now.getTime()
+  }).length
+  const count = Math.max(0, target - walked)
+  if (count === 0) return []
   const future = spans.filter(
     (span) => span.end.getTime() > now.getTime() && span.start.getTime() <= horizon.getTime(),
   )
@@ -221,9 +262,149 @@ function markMissingPoop(now: Date, events: Events, items: Raw[]): void {
   if (!earliest) return
   earliest.priorityPoopCheck = true
   earliest.ruleIds.push("poop-priority")
-  earliest.reason =
-    "最近 24 小时的遛狗记录里没有成功排便，这一趟优先确认是否排便。这是观察提示，不是诊断。" +
-    earliest.reason
+  earliest.reason = `优先确认是否排便。${earliest.reason}`
+}
+
+function mealLine(
+  mealServing: { low: number; high: number } | null,
+  grams: { low: number; high: number } | null,
+  food: Food | null,
+  leftover: number | null,
+): string {
+  if (!mealServing) return "先写下体重，才能估算这一顿的能量。"
+  const kcal = formatRange(mealServing, "千卡")
+  if (!grams) return `这一顿${kcal}。包装有代谢能，或补上粗灰分后，可以换成克。`
+  const bag = food?.name.trim() ? `${food.name.trim()}，` : ""
+  const estimated = foodEnergy(food)?.source === "estimate" ? "按成分估算，" : ""
+  if (leftover != null) {
+    return `${bag}${estimated}今天还剩大约 ${leftover} 克，这一顿大约 ${leftover} 克（${formatSpan(mealServing)} 千卡）。`
+  }
+  return `${bag}${estimated}这一顿大约 ${formatSpan(grams)} 克（${formatSpan(mealServing)} 千卡）。`
+}
+
+function careItems(now: Date, horizon: Date, pet: Pet, events: Events, spans: Interval[], food: Food | null): Raw[] {
+  const times = mealTimes(now, horizon, pet, events, spans)
+  const servings = mealsPerDay(pet)
+  const energy = dailyEnergyKcal(pet)
+  const water = dailyWaterMl(pet)
+  const mealServing = energy ? servingOf(energy, servings) : null
+  const waterServing = water ? servingOf(water, servings) : null
+  const density = foodEnergy(food)
+  const grams = mealServing && density ? gramsForKcal(mealServing, density.kcalPerKg) : null
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+  const eatenToday = events.meals.filter((meal) => {
+    const time = new Date(meal.at)
+    return time.getTime() >= start.getTime() && time.getTime() <= now.getTime()
+  }).length
+  const leftover = eatenToday > 0 && food ? remainingMealGrams(pet, food, events.meals, events.snacks ?? [], now) : null
+  const waterLogged = loggedWaterMl(events.waters, start, now).ml
+  const waterDone = water != null && waterLogged >= water.high
+  const items: Raw[] = []
+  for (const slot of times) {
+    const clockIds = slot.fromLog ? (["meal-clock-assumption"] as const) : (["meal-on-window"] as const)
+    const ruleIds = ["meal-rer", "meal-mer", "meals-per-day", ...clockIds]
+    if (grams) ruleIds.push("meal-grams-from-label")
+    if (grams && density?.source === "estimate") ruleIds.push("meal-me-atwater")
+    const todaySlot = sameCalendarDay(slot.at, now)
+    items.push({
+      at: slot.at,
+      idealAt: slot.ideal,
+      purposes: ["meal"],
+      outsideWindow: false,
+      priorityPoopCheck: false,
+      ruleIds,
+      reason: mealLine(mealServing, grams, food, todaySlot ? leftover : null),
+    })
+    if (todaySlot && waterDone) continue
+    const drankRecently = events.waters.some((waterEvent) => {
+      const drunk = new Date(waterEvent.at).getTime()
+      return drunk <= slot.at.getTime() && slot.at.getTime() - drunk <= 90 * 60 * 1000 && drunk <= now.getTime()
+    })
+    if (drankRecently) continue
+    items.push({
+      at: slot.at,
+      idealAt: slot.ideal,
+      purposes: ["water"],
+      outsideWindow: false,
+      priorityPoopCheck: false,
+      ruleIds: ["water-ml-kg", "meals-per-day"],
+      reason: waterServing
+        ? `这一次大约按全天水量拆开，${formatRange(waterServing, "毫升")}。碗里保持有清水。`
+        : "先写下体重，才能估算这一次的水量。碗里保持有清水。",
+    })
+  }
+  return items
+}
+
+function mealTimes(
+  now: Date,
+  horizon: Date,
+  pet: Pet,
+  events: Events,
+  spans: Interval[],
+): { at: Date; ideal: Date; fromLog: boolean }[] {
+  const logged = upcomingMeals(events, now, horizon)
+    .filter((time) => time.getTime() >= now.getTime())
+    .map((time) => ({ at: time, ideal: time, fromLog: true }))
+  const count = mealsPerDay(pet)
+  const eatenToday = events.meals.filter((meal) => {
+    const time = new Date(meal.at)
+    return sameCalendarDay(time, now) && time.getTime() <= now.getTime()
+  }).length
+  const remainingToday = Math.max(0, count - eatenToday)
+  const slots: { at: Date; ideal: Date; fromLog: boolean }[] = []
+  for (const slot of logged) {
+    if (sameCalendarDay(slot.at, now) && slots.filter((item) => sameCalendarDay(item.at, now)).length >= remainingToday) {
+      continue
+    }
+    slots.push(slot)
+  }
+  if (slots.filter((item) => sameCalendarDay(item.at, now)).length >= remainingToday && slots.length > 0) {
+    const later = slots.filter((item) => !sameCalendarDay(item.at, now))
+    if (later.length > 0 || remainingToday === 0) return slots.sort((a, b) => a.at.getTime() - b.at.getTime())
+  }
+
+  const days = eachDay(now, horizon)
+  for (const day of days) {
+    const ofDay = spans.filter(
+      (span) =>
+        span.start.getFullYear() === day.getFullYear() &&
+        span.start.getMonth() === day.getMonth() &&
+        span.start.getDate() === day.getDate() &&
+        span.start.getHours() < 21,
+    )
+    const pool = ofDay.length >= count ? ofDay : spans.filter((span) => sameCalendarDay(span.start, day))
+    const candidates = pool
+      .map((span) => {
+        const at =
+          now.getTime() >= span.start.getTime() && now.getTime() <= span.end.getTime()
+            ? new Date(now)
+            : new Date(span.start)
+        return { at, ideal: at, fromLog: false }
+      })
+      .filter((slot) => slot.at.getTime() >= now.getTime() && slot.at.getTime() <= horizon.getTime())
+    const loggedThatDay = slots.some((item) => sameCalendarDay(item.at, day) && item.fromLog)
+    const ordered = loggedThatDay ? farthestFirst(candidates, slots, day) : spreadSlots(candidates, pool, count)
+    for (const slot of ordered) {
+      if (slots.some((item) => Math.abs(item.at.getTime() - slot.at.getTime()) < 90 * 60 * 1000)) continue
+      if (sameCalendarDay(slot.at, now) && slots.filter((item) => sameCalendarDay(item.at, now)).length >= remainingToday) {
+        continue
+      }
+      const dayCount = slots.filter((item) => sameCalendarDay(item.at, slot.at)).length
+      const need = sameCalendarDay(slot.at, now) ? remainingToday : count
+      if (dayCount >= need) continue
+      slots.push(slot)
+    }
+  }
+  return slots.sort((a, b) => a.at.getTime() - b.at.getTime())
+}
+
+function sameCalendarDay(left: Date, right: Date): boolean {
+  return (
+    left.getFullYear() === right.getFullYear() &&
+    left.getMonth() === right.getMonth() &&
+    left.getDate() === right.getDate()
+  )
 }
 
 function peeRaw(at: Date, ideal: Date, outside: boolean, pet: Pet, night: boolean): Raw {
@@ -232,16 +413,12 @@ function peeRaw(at: Date, ideal: Date, outside: boolean, pet: Pet, night: boolea
   if (outside) ruleIds.push(night ? nightRule(pet) : "snap-window")
   else if (at.getTime() !== ideal.getTime()) ruleIds.push("snap-window")
 
-  let reason = peeCore(pet) + maleNote(pet)
+  let reason = peeCore(pet)
   if (night && outside) {
     const hours = overnightMaxHours(pet)
-    reason =
-      `需要额外出门。理想时间 ${hm(ideal)}。晚上最后一档到早上第一档超过了可以等待的 ${hours} 小时。` +
-      reason
+    reason = `需要额外出门。夜里到早上超过大约 ${hours} 小时。`
   } else if (outside) {
-    reason = `需要额外出门。理想时间 ${hm(ideal)}。下一段空档会超过这一档的排泄间隔。` + reason
-  } else if (at.getTime() !== ideal.getTime()) {
-    reason = `理想时间 ${hm(ideal)}，不在空档里，已挪到最近且仍在未来的空档端点。` + reason
+    reason = "需要额外出门。"
   }
   return {
     at,
@@ -256,22 +433,20 @@ function peeRaw(at: Date, ideal: Date, outside: boolean, pet: Pet, night: boolea
 
 function poopRaw(at: Date, ideal: Date, outside: boolean, kind: "meal" | "none" | "second"): Raw {
   const ruleIds = ["poop-frequency"]
-  let reason =
-    "健康成年犬一天大约排便 1–3 次，这里安排约 2 次（Stetina 等, Veterinary Dermatology, 2015）。"
+  let reason = "一天大约两次拉屎。"
   if (kind === "meal") {
     ruleIds.push("poop-post-meal-2h", "meal-clock-assumption")
-    reason +=
-      "这一次放在饭后 2 小时内：实验室犬有 33% 的排便发生在饭后前 2 小时（Neurogastroenterology & Motility, 1993）。吃饭钟点沿用最近一天的记录，这是日程假设。"
+    reason = "饭后 2 小时内。"
   } else if (kind === "second") {
     ruleIds.push("poop-no-meal")
-    reason += "一天大约 2 次里的另一次。没有第二个吃饭钟点可以对齐饭后 2 小时。"
+    reason = "一天大约两次里的另一次。"
   } else {
     ruleIds.push("poop-no-meal")
-    reason += "无法对齐饭后 2 小时。没有吃饭记录，所以放在空档里。不编造固定饭点。"
+    reason = "无法对齐饭后。"
   }
   if (outside) {
     ruleIds.push("snap-window")
-    reason = `需要额外出门。理想时间 ${hm(ideal)}。这段饭后 2 小时里没有你的空档。` + reason
+    reason = `需要额外出门。${reason}`
   }
   return {
     at,
@@ -286,36 +461,22 @@ function poopRaw(at: Date, ideal: Date, outside: boolean, kind: "meal" | "none" 
 
 function exerciseRaw(at: Date, ideal: Date, outside: boolean, pet: Pet): Raw {
   const ruleIds = ["exercise-walks", "exercise-no-minutes"]
-  const parts = [
-    "多数狗每天至少 1–2 次散步，拆开比一次走完更合适（PDSA）。没有可靠的单次分钟数，所以不写走多久。",
-  ]
+  let reason = "今天的一次散步。"
   if (pet.energy === "high") {
     ruleIds.push("exercise-high-energy")
-    parts.push("精力偏高，所以在两次之外再加一次活动性外出。工作犬通常需要更多，但没有统一的加时公式（PDSA）。")
+    reason = "精力偏高，今天多一次散步。"
   }
   if (isSenior(pet)) {
     ruleIds.push("senior-exercise")
-    parts.push("已经进入预期寿命的最后 25%（AAHA 2019）。这一趟改成短一些、勤一些、走熟悉的路，按狗自己的步伐（PDSA）。")
+    reason = `${reason}走熟悉的路。`
   }
   const months = ageInMonths(pet)
-  if (months < 3) {
-    ruleIds.push("puppy-soft-ground")
-    parts.push(
-      "未满约 3 月龄：选软地面，让狗自己决定节奏，不要爬楼梯，不要强迫奔跑。这条队列证据来自纽芬兰、拉布拉多、兰波格和爱尔兰猎狼犬（Krontveit 等, 2012）。VCA 也建议所有幼犬在骨骼成熟前避免长时间慢跑、爬山、跳跃和竞技敏捷。",
-    )
-  }
-  if (pet.adultSize === "small" && months < 7) {
-    ruleIds.push("puppy-size-maturity")
-    parts.push("预期成年体型是小型，大约 6 个月出头之前避免剧烈的强迫运动（VCA）。")
-  }
-  if (pet.adultSize === "giant" && months < 18) {
-    ruleIds.push("puppy-size-maturity")
-    parts.push("预期成年体型是巨型，接近 1 岁半之前避免剧烈的强迫运动（VCA）。")
-  }
-  let reason = parts.join("")
+  if (months < 3) ruleIds.push("puppy-soft-ground")
+  if (pet.adultSize === "small" && months < 7) ruleIds.push("puppy-size-maturity")
+  if (pet.adultSize === "giant" && months < 18) ruleIds.push("puppy-size-maturity")
   if (outside) {
     ruleIds.push("snap-window")
-    reason = `需要额外出门。理想时间 ${hm(ideal)}。现有空档不够安排这次活动。` + reason
+    reason = `需要额外出门。${reason}`
   }
   return {
     at,
@@ -341,23 +502,48 @@ function nightRule(pet: Pet): string {
 }
 
 function peeCore(pet: Pet): string {
-  if (pet.housetraining) {
-    return "正在如厕训练：在家时大约每小时带出去一次（OSU Herron），这一段不用月龄小时数。"
-  }
+  if (pet.housetraining) return "如厕训练期间大约每小时一次。"
   const hours = peeIntervalHours(pet)
-  if (hours < 4) {
-    return `幼犬两次出门的间隔大约是月龄小时数，这里是 ${hours} 小时。OSU 兽医医学中心、OSU Indoor Pet 和 VCA 都是这个写法。AKC 另有 16 周后按月龄加 1 小时的说法，这里采用更短的月龄小时数。`
+  if (hours < 4) return `大约每 ${hours} 小时一次。`
+  return "大约每 4 小时一次。"
+}
+
+function nightCanWaitUntilMorning(pet: Pet, gap: Interval): boolean {
+  const gapMs = gap.end.getTime() - gap.start.getTime()
+  if (peeIntervalHours(pet) >= 4 && !isSenior(pet)) return gapMs <= 9 * HOUR + 1000
+  return gapMs <= overnightMaxHours(pet) * HOUR + 1000
+}
+
+function nightIsABitLong(pet: Pet, gap: Interval): boolean {
+  if (peeIntervalHours(pet) < 4 || isSenior(pet)) return false
+  const gapMs = gap.end.getTime() - gap.start.getTime()
+  return gapMs > 8 * HOUR + 1000 && gapMs <= 9 * HOUR + 1000
+}
+
+function nextEveningWindow(
+  prev: Date,
+  gap: Interval,
+  spans: Interval[],
+  now: Date,
+  horizon: Date,
+): Date | null {
+  const span = spans.find(
+    (item) =>
+      item.start.getTime() > prev.getTime() &&
+      item.end.getTime() <= gap.start.getTime() + 1000 &&
+      item.end.getTime() > now.getTime() &&
+      item.start.getTime() <= horizon.getTime(),
+  )
+  if (!span) return null
+  const slot =
+    now.getTime() >= span.start.getTime() && now.getTime() <= span.end.getTime()
+      ? new Date(now)
+      : new Date(span.start)
+  if (slot.getTime() < now.getTime() || slot.getTime() > horizon.getTime() || slot.getTime() <= prev.getTime()) {
+    return null
   }
-  return "大约每 4 小时给一次撒尿机会（OSU Indoor Pet：能安排时大约每 4 小时外出）。月龄小时数如果更长，也停在 4 小时，不按最大憋尿时间拉长。"
+  return slot
 }
-
-function maleNote(pet: Pet): string {
-  if (pet.sex !== "male") return ""
-  return "公狗同一次出门常会多次短暂停下：10 分钟草地散步里，正常公狗平均 6.9 次尝试，母狗多为 1–2 次（Atalan 等, 1999）。这不改变出门间隔。"
-}
-
-const PHYSIOLOGY =
-  "作为对照：健康成犬每天尿量约 20–40 ml/kg（Osborne, 2014），雄性比格 12 月龄膀胱容量约 10 ml/kg、24 月龄约 12.9 ml/kg（Porato 等, 2021, n=6）。按这两个数，灌到测得容量往往要数小时到十余小时，所以这里用的是更勤的机会间隔。"
 
 function lastPee(events: Events, now: Date): Date | null {
   let best: Date | null = null
@@ -470,12 +656,14 @@ function snap(ideal: Date, spans: Interval[], now: Date): { at: Date; outside: b
     if (span.end.getTime() > now.getTime()) edges.push(span.end)
   }
   if (edges.length === 0) return { at: ideal, outside: true }
-  edges.sort(
+  const later = edges.filter((edge) => edge.getTime() >= ideal.getTime())
+  const pool = later.length > 0 ? later : edges
+  pool.sort(
     (a, b) =>
       Math.abs(a.getTime() - ideal.getTime()) - Math.abs(b.getTime() - ideal.getTime()) ||
       a.getTime() - b.getTime(),
   )
-  return { at: edges[0]!, outside: false }
+  return { at: pool[0]!, outside: false }
 }
 
 function contains(time: Date, spans: Interval[]): boolean {
@@ -537,18 +725,84 @@ function nightGaps(spans: Interval[]): Interval[] {
   return gaps
 }
 
-function finalize(items: Raw[]): Raw[] {
+function peedBetween(events: Events, from: Date, until: Date): boolean {
+  return events.walks.some((walk) => {
+    if (!walk.peed) return false
+    const time = new Date(walk.at).getTime()
+    return time >= from.getTime() && time <= until.getTime()
+  })
+}
+
+function poopedAfter(events: Events, meal: Date, now: Date): boolean {
+  return events.walks.some((walk) => {
+    if (!walk.pooped) return false
+    const time = new Date(walk.at).getTime()
+    return time >= meal.getTime() && time <= now.getTime()
+  })
+}
+
+function spreadSlots(
+  candidates: { at: Date; ideal: Date; fromLog: boolean }[],
+  pool: Interval[],
+  count: number,
+): { at: Date; ideal: Date; fromLog: boolean }[] {
+  const picked = new Set(spread(pool, count).map((span) => span.start.getTime()))
+  const chosen = candidates.filter((slot) => picked.has(slot.ideal.getTime()) || picked.has(slot.at.getTime()))
+  return chosen.length > 0 ? chosen : candidates
+}
+
+function farthestFirst(
+  candidates: { at: Date; ideal: Date; fromLog: boolean }[],
+  slots: { at: Date }[],
+  day: Date,
+): { at: Date; ideal: Date; fromLog: boolean }[] {
+  const anchors = slots.filter((slot) => sameCalendarDay(slot.at, day)).map((slot) => slot.at.getTime())
+  if (anchors.length === 0) return candidates
+  return [...candidates].sort((left, right) => {
+    const leftGap = Math.min(...anchors.map((anchor) => Math.abs(anchor - left.at.getTime())))
+    const rightGap = Math.min(...anchors.map((anchor) => Math.abs(anchor - right.at.getTime())))
+    return rightGap - leftGap || left.at.getTime() - right.at.getTime()
+  })
+}
+
+function deferSkipped(items: Raw[], skips: string[], spans: Interval[], now: Date, horizon: Date): void {
+  if (skips.length === 0) return
+  const skipped = new Set(skips)
+  for (const item of items) {
+    if (!skipped.has(item.idealAt.toISOString())) continue
+    const next = spans
+      .map((span) => span.start)
+      .filter(
+        (start) =>
+          start.getTime() > item.at.getTime() &&
+          start.getTime() >= now.getTime() &&
+          start.getTime() <= horizon.getTime(),
+      )
+      .sort((a, b) => a.getTime() - b.getTime())[0]
+    if (!next) continue
+    item.at = new Date(next)
+    item.outsideWindow = false
+    item.ruleIds = unique([...item.ruleIds, "slot-deferred"])
+    item.reason = `这一档先不做，改到下一档。间隔比原来长。${item.reason}`
+  }
+}
+
+function finalize(items: Raw[], spans: Interval[]): Raw[] {
   const sorted = [...items].sort((a, b) => a.at.getTime() - b.at.getTime() || a.idealAt.getTime() - b.idealAt.getTime())
   const merged: Raw[] = []
   for (const item of sorted) {
     const previous = merged[merged.length - 1]
-    if (previous && item.at.getTime() - previous.at.getTime() <= 20 * 60 * 1000) {
+    const close = previous != null && item.at.getTime() - previous.at.getTime() <= 20 * 60 * 1000
+    const care = hasCare(item) || (previous != null && hasCare(previous))
+    const sameWindow = previous != null && !care && shareWindow(previous.at, item.at, spans)
+    if (previous && (close || sameWindow)) {
       previous.purposes = uniquePurposes([...previous.purposes, ...item.purposes])
-      previous.ruleIds = unique([...previous.ruleIds, ...item.ruleIds, "merge-20"])
-      const mergeNote = previous.reason.includes("合成一次出门")
-        ? ""
-        : "两条相距不到 20 分钟，合成一次出门。这是为了避免时刻叠在一起，不是生理常数。"
-      previous.reason = `${previous.reason}${item.reason}${mergeNote}`
+      previous.ruleIds = unique([
+        ...previous.ruleIds,
+        ...item.ruleIds,
+        close ? "merge-20" : "merge-window",
+      ])
+      previous.reason = joinReasons(previous.reason, item.reason)
       previous.outsideWindow = previous.outsideWindow || item.outsideWindow
       previous.priorityPoopCheck = previous.priorityPoopCheck || item.priorityPoopCheck
       if (item.idealAt < previous.idealAt) previous.idealAt = item.idealAt
@@ -562,20 +816,36 @@ function finalize(items: Raw[]): Raw[] {
   }
 
   const firstPee = merged.find((item) => item.purposes.includes("pee"))
-  if (firstPee) {
-    firstPee.reason += PHYSIOLOGY
-    firstPee.ruleIds = unique([...firstPee.ruleIds, "pee-physiology"])
-  }
+  if (firstPee) firstPee.ruleIds = unique([...firstPee.ruleIds, "pee-physiology"])
 
   for (const item of merged) {
     if (item.purposes.includes("pee") || item.purposes.includes("poop")) {
-      item.reason += "到了排泄地点给 2–3 分钟（OSU Herron）。这不是整趟散步的长度。"
       item.ruleIds = unique([...item.ruleIds, "potty-dwell"])
     }
     item.purposes = uniquePurposes(item.purposes)
     item.ruleIds = unique(item.ruleIds)
   }
   return merged
+}
+
+function hasCare(item: Raw): boolean {
+  return item.purposes.includes("meal") || item.purposes.includes("water")
+}
+
+function shareWindow(left: Date, right: Date, spans: Interval[]): boolean {
+  return spans.some(
+    (span) =>
+      left.getTime() >= span.start.getTime() &&
+      left.getTime() <= span.end.getTime() &&
+      right.getTime() >= span.start.getTime() &&
+      right.getTime() <= span.end.getTime(),
+  )
+}
+
+function joinReasons(current: string, next: string): string {
+  if (next === "" || current.includes(next)) return current
+  if (current === "" || next.includes(current)) return next
+  return `${current}${next}`
 }
 
 function toPlan(item: Raw): PlanItem {
@@ -591,16 +861,12 @@ function toPlan(item: Raw): PlanItem {
 }
 
 function uniquePurposes(purposes: Purpose[]): Purpose[] {
-  const order: Purpose[] = ["pee", "poop", "exercise"]
+  const order: Purpose[] = ["meal", "water", "pee", "poop", "exercise"]
   return order.filter((purpose) => purposes.includes(purpose))
 }
 
 function unique(values: string[]): string[] {
   return [...new Set(values)]
-}
-
-function hm(date: Date): string {
-  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`
 }
 
 function dayKey(date: Date): string {

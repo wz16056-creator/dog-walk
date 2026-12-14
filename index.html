@@ -3,10 +3,157 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>遛狗日程</title>
+    <title>今天的安排</title>
+    <meta name="description" content="按这只狗的年龄、体重和吃饭、喝水、出门记录，排出今天要做的事。" />
   </head>
   <body>
-    <div id="app"></div>
+    <header class="nav">
+      <div class="wrap">
+        <a class="wordmark" href="#top">今天的安排</a>
+        <nav aria-label="页面">
+          <a href="#plan">今天</a>
+          <a href="#log">记录</a>
+          <a href="#settings">设置</a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="top">
+      <section class="hero" aria-labelledby="hero-h">
+        <div class="wrap">
+          <p class="eyebrow">今天</p>
+          <h1 id="hero-h">现在要做的事</h1>
+          <div id="next" class="next">
+            <p class="eyebrow">下一件</p>
+            <p class="clock">—</p>
+            <p>先写下这只狗。</p>
+          </div>
+          <div id="today-balance" class="balance"></div>
+          <p id="export-nudge" class="hint" hidden>记录只在这个浏览器。换设备前先到设置里导出。</p>
+          <div class="hero-actions">
+            <a class="btn js-log-next" href="#settings">去设置</a>
+            <button class="btn btn--quiet" id="defer-next" type="button" hidden>这档做不了</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="plan" aria-labelledby="plan-h">
+        <div class="wrap">
+          <h2 id="plan-h">接下来</h2>
+          <p id="plan-range" class="lede">从现在起 24 小时，会跨到明天。必须出门的事先做。吃饭和喝水可以一起做。</p>
+          <div id="plan-sheet"></div>
+        </div>
+      </section>
+
+      <section id="log" class="band" aria-labelledby="log-h">
+        <div class="wrap">
+          <h2 id="log-h">记录</h2>
+          <p class="lede">记下一次，安排就按现在重算。吃饭要写克重，喝水要写毫升。已经记下的可以改。</p>
+          <div id="next-log" class="next-log" hidden>
+            <h3>记下这一件</h3>
+            <label class="field" for="next-at">时间<input id="next-at" data-when="datetime" /></label>
+            <label class="field" id="next-grams-wrap" for="next-grams">克重<input id="next-grams" type="number" min="1" step="1" /></label>
+            <label class="field" id="next-ml-wrap" for="next-ml">毫升<input id="next-ml" type="number" min="1" step="1" /></label>
+            <label class="check" id="next-poop-wrap" for="next-poop"><input id="next-poop" type="checkbox" />拉了</label>
+            <label class="check" id="next-pee-wrap" for="next-pee"><input id="next-pee" type="checkbox" />尿了</label>
+            <p id="next-error" class="log-error" hidden>这一件需要把克重或毫升写成大于 0 的数。</p>
+            <button class="btn" id="add-next" type="button">记下这一件</button>
+          </div>
+          <div class="logs">
+            <details id="log-meal">
+              <summary>另记吃饭</summary>
+              <label class="field" for="meal-at">时间<input id="meal-at" data-when="datetime" /></label>
+              <label class="field" for="meal-grams">克重<input id="meal-grams" type="number" min="1" step="1" /></label>
+              <p id="meal-error" class="log-error" hidden>记下吃饭需要填写克重。</p>
+              <button class="btn" id="add-meal" type="button">记下吃饭</button>
+            </details>
+            <details id="log-water">
+              <summary>另记喝水</summary>
+              <label class="field" for="water-at">时间<input id="water-at" data-when="datetime" /></label>
+              <label class="field" for="water-ml">毫升<input id="water-ml" type="number" min="1" step="1" /></label>
+              <p class="hint">这是量到的毫升。全天建议量在上面，碗里保持有清水。</p>
+              <p id="water-error" class="log-error" hidden>记下喝水需要填写毫升。</p>
+              <button class="btn" id="add-water" type="button">记下喝水</button>
+            </details>
+            <details id="log-walk">
+              <summary>另记遛狗</summary>
+              <label class="field" for="walk-at">时间<input id="walk-at" data-when="datetime" /></label>
+              <label class="field" for="walk-duration">时长（分钟，可选）<input id="walk-duration" type="number" min="1" step="1" /></label>
+              <label class="check" for="walk-poop"><input id="walk-poop" type="checkbox" />拉了</label>
+              <label class="check" for="walk-pee"><input id="walk-pee" type="checkbox" />尿了</label>
+              <button class="btn" id="add-walk" type="button">记下这次遛狗</button>
+            </details>
+            <details id="log-snack">
+              <summary>另记零食</summary>
+              <label class="field" for="snack-at">时间<input id="snack-at" data-when="datetime" /></label>
+              <label class="field" for="snack-grams">克重<input id="snack-grams" type="number" min="1" step="1" /></label>
+              <p id="snack-error" class="log-error" hidden>记下零食需要填写克重。</p>
+              <button class="btn" id="add-snack" type="button">记下零食</button>
+            </details>
+          </div>
+          <h3>已经记下的</h3>
+          <div class="filters" id="record-filters">
+            <button class="btn btn--quiet" type="button" data-filter="all">全部</button>
+            <button class="btn btn--quiet" type="button" data-filter="meal">吃饭</button>
+            <button class="btn btn--quiet" type="button" data-filter="water">喝水</button>
+            <button class="btn btn--quiet" type="button" data-filter="walk">出门</button>
+            <button class="btn btn--quiet" type="button" data-filter="snack">零食</button>
+          </div>
+          <p id="undo-bar" class="hint" hidden></p>
+          <div id="records"></div>
+        </div>
+      </section>
+
+      <section id="settings" aria-labelledby="settings-h">
+        <div class="wrap">
+          <h2 id="settings-h">设置</h2>
+          <p class="lede">狗的资料、狗粮和出门时段放在这里。平时看今天和记录即可。</p>
+          <p class="settings-jump"><a href="#dog">这只狗</a> · <a href="#food">狗粮</a> · <a href="#windows">出门时段</a> · <a href="#backup">备份</a> · <a href="#notify">提醒</a></p>
+
+          <h3 id="dog">这只狗</h3>
+          <p class="lede">名字、年龄、体重、性别和精力用来排这一天。品种只作记录。预期寿命和成年体型可以先空着。</p>
+          <div id="pet"></div>
+
+          <h3 id="food">这袋狗粮</h3>
+          <p class="lede">包装写了代谢能就直接填，并选对单位。没写时，把粗蛋白、粗脂肪、粗纤维、水分和粗灰分抄进来估算。</p>
+          <div id="food-form"></div>
+          <p id="food-energy" class="lede"></p>
+
+          <h3 id="windows">你能出门的时段</h3>
+          <p class="lede">这些钟点每天重复。理想时间落在外面时，会挪到最近的一端。结束时间要晚于开始时间。</p>
+          <div id="window-rows"></div>
+          <p id="window-error" class="log-error" hidden>有一段时间的结束不晚于开始，这段先不参与排程。</p>
+          <button class="btn btn--quiet" id="add-window" type="button">加一段</button>
+
+          <h3 id="backup">备份</h3>
+          <p class="lede">记录只存在这个浏览器里。换设备前先导出。</p>
+          <div class="record-actions">
+            <button class="btn" id="export-backup" type="button">导出备份</button>
+            <label class="btn btn--quiet" for="import-backup">导入备份</label>
+            <input id="import-backup" type="file" accept="application/json" hidden />
+          </div>
+          <p id="backup-note" class="hint"></p>
+
+          <h3 id="notify">到点提醒</h3>
+          <p class="lede">允许通知后，过点的事情只在这个页面开着时提醒一次。页面关掉就不会响。</p>
+          <button class="btn btn--quiet" id="enable-notify" type="button">允许到点提醒</button>
+          <p id="notify-note" class="hint"></p>
+        </div>
+      </section>
+    </main>
+
+    <nav class="dock" aria-label="手机页面">
+      <a href="#plan">今天</a>
+      <a href="#log">记录</a>
+      <a href="#settings">设置</a>
+    </nav>
+
+    <footer>
+      <div class="wrap">
+        <p>这是家庭日程，不能代替兽医。排尿排便突然变勤、费力或带血，需要看兽医。品种只作记录。克数用包装代谢能，或用成分保证值按修正 Atwater 估算。体况和精力偏高只作提醒，不另编热量。</p>
+      </div>
+    </footer>
+
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

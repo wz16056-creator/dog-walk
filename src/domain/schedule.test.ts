@@ -1,7 +1,20 @@
 import { describe, expect, it } from "vitest"
 import { sourceById } from "./sources"
+import {
+  dailyEnergyKcal,
+  dailyWaterMl,
+  estimateKcalPerKg,
+  gramsForKcal,
+  loggedMealGrams,
+  loggedWaterMl,
+  mealsPerDay,
+  remainingMealGrams,
+  servingOf,
+  suggestedMealGrams,
+  suggestedWaterMl,
+} from "./care"
 import { isSenior, peeIntervalHours, planNext24Hours } from "./schedule"
-import type { Events, Pet, PlanItem, TimeWindow } from "./types"
+import type { Events, Food, Pet, PlanItem, TimeWindow } from "./types"
 
 function local(year: number, month: number, day: number, hour: number, minute = 0): Date {
   return new Date(year, month - 1, day, hour, minute, 0, 0)
@@ -19,6 +32,9 @@ function pet(overrides: Partial<Pet> = {}): Pet {
     lifespanYears: null,
     adultSize: null,
     housetraining: false,
+    neutered: null,
+    body: null,
+    mealsPerDay: null,
     ...overrides,
   }
 }
@@ -109,8 +125,7 @@ describe("planNext24Hours", () => {
     expect(items.some((item) => item.reason.includes("2 小时"))).toBe(true)
     expect(JSON.stringify(items)).not.toContain("月龄 × 5")
     expect(JSON.stringify(items)).not.toContain("5 分钟")
-    expect(items.some((item) => item.reason.includes("软地面") && item.reason.includes("楼梯"))).toBe(true)
-    expect(items.some((item) => item.reason.includes("纽芬兰"))).toBe(true)
+    expect(items.some((item) => item.ruleIds.includes("puppy-soft-ground"))).toBe(true)
   })
 
   it("puts a post-meal poop inside the 2-hour window, not at a fixed 30 minutes", () => {
@@ -181,8 +196,8 @@ describe("planNext24Hours", () => {
 
     expect(male.map((item) => item.at)).toEqual(female.map((item) => item.at))
     expect(watered.map((item) => item.at)).toEqual(female.map((item) => item.at))
-    expect(male.some((item) => item.reason.includes("6.9"))).toBe(true)
-    expect(female.some((item) => item.reason.includes("6.9"))).toBe(false)
+    expect(male.some((item) => item.ruleIds.includes("male-marking"))).toBe(true)
+    expect(female.some((item) => item.ruleIds.includes("male-marking"))).toBe(false)
     expect(JSON.stringify(watered)).not.toContain("缩短")
     expect(peeIntervalHours(pet({ sex: "male" }))).toBe(peeIntervalHours(pet()))
   })
@@ -198,7 +213,7 @@ describe("planNext24Hours", () => {
     const high = planNext24Hours(now, pet({ energy: "high" }), dayGrid, empty())
     expect(normal.filter((item) => item.purposes.includes("exercise"))).toHaveLength(2)
     expect(high.filter((item) => item.purposes.includes("exercise"))).toHaveLength(3)
-    expect(high.some((item) => item.reason.includes("没有统一的加时公式"))).toBe(true)
+    expect(high.some((item) => item.ruleIds.includes("exercise-high-energy"))).toBe(true)
   })
 
   it("asks for a poop check when recent walks recorded none", () => {
@@ -217,8 +232,8 @@ describe("planNext24Hours", () => {
     const young = pet({ ageYears: 0, ageMonths: 4, weightKg: 2 })
     const sized = planNext24Hours(now, { ...young, adultSize: "small" }, dayGrid, empty())
     const unset = planNext24Hours(now, young, dayGrid, empty())
-    expect(sized.some((item) => item.reason.includes("预期成年体型是小型"))).toBe(true)
-    expect(unset.some((item) => item.reason.includes("预期成年体型是小型"))).toBe(false)
+    expect(sized.some((item) => item.ruleIds.includes("puppy-size-maturity"))).toBe(true)
+    expect(unset.some((item) => item.ruleIds.includes("puppy-size-maturity"))).toBe(false)
   })
 
   it("cites a source for every rule id it emits", () => {
@@ -234,5 +249,237 @@ describe("planNext24Hours", () => {
       }
     }
     expect(JSON.stringify(items)).not.toContain("5 分钟")
+  })
+
+  it("puts meals and water on the timetable with amounts from weight", () => {
+    const items = planNext24Hours(now, pet({ weightKg: 12 }), dayGrid, empty())
+    const meals = items.filter((item) => item.purposes.includes("meal"))
+    const waters = items.filter((item) => item.purposes.includes("water"))
+    expect(mealsPerDay(pet())).toBe(2)
+    expect(meals.length).toBeGreaterThanOrEqual(2)
+    expect(waters.length).toBeGreaterThanOrEqual(2)
+    expect(meals[0]!.reason).toMatch(/千卡/)
+    expect(waters[0]!.reason).toMatch(/毫升/)
+    expect(items.some((item) => item.purposes.includes("meal") && item.purposes.includes("pee"))).toBe(true)
+    expect(JSON.stringify(items)).not.toMatch(/8:00/)
+    expect(items.some((item) => item.ruleIds.includes("meal-rer"))).toBe(true)
+    expect(items.some((item) => item.ruleIds.includes("water-ml-kg"))).toBe(true)
+    expect(sourceById("meal-rer")?.grade).toBe("guideline")
+  })
+
+  it("uses logged meal clocks for feeding instead of inventing 8:00", () => {
+    const atNine = local(2026, 6, 15, 9, 0)
+    const events: Events = {
+      ...empty(),
+      meals: [{ id: "m", at: local(2026, 6, 14, 12, 0).toISOString() }],
+    }
+    const items = planNext24Hours(atNine, pet({ weightKg: 12 }), dayGrid, events)
+    const meals = items.filter((item) => item.purposes.includes("meal"))
+    expect(meals.some((item) => new Date(item.at).getHours() === 12)).toBe(true)
+    expect(meals.some((item) => item.ruleIds.includes("meal-clock-assumption"))).toBe(true)
+  })
+
+  it("converts a meal into grams only after the bag lists metabolizable energy", () => {
+    const bag: Food = {
+      name: "试验粮",
+      kcalPerKg: 3500,
+      proteinPct: 26,
+      fatPct: 16,
+      fiberPct: 3,
+      moisturePct: 10,
+    }
+    const without = planNext24Hours(now, pet({ weightKg: 12 }), dayGrid, empty())
+    const withBag = planNext24Hours(now, pet({ weightKg: 12 }), dayGrid, empty(), bag)
+    const leaner = planNext24Hours(now, pet({ weightKg: 12 }), dayGrid, empty(), { ...bag, proteinPct: 40 })
+    const meal = withBag.find((item) => item.purposes.includes("meal"))
+    expect(without.find((item) => item.purposes.includes("meal"))!.reason).toMatch(/千卡/)
+    expect(without.find((item) => item.purposes.includes("meal"))!.reason).not.toMatch(/\d+\s*克/)
+    expect(meal!.reason).toMatch(/\d+\s*克/)
+    expect(meal!.reason).toContain("试验粮")
+    expect(meal!.ruleIds).toContain("meal-grams-from-label")
+    expect(leaner.find((item) => item.purposes.includes("meal"))!.reason).toBe(meal!.reason)
+    const serving = servingOf(dailyEnergyKcal(pet({ weightKg: 12 }))!, 2)
+    const grams = gramsForKcal(serving, 3500)!
+    expect(meal!.reason).toContain(`${grams.low}`)
+  })
+
+  it("estimates bag energy from guaranteed analysis when the label has no kcal", () => {
+    const bag: Food = {
+      name: "肆点",
+      kcalPerKg: null,
+      proteinPct: 42,
+      fatPct: 16,
+      fiberPct: 5,
+      moisturePct: 10,
+      ashPct: 8,
+    }
+    const nfe = 100 - (42 + 16 + 5 + 10 + 8)
+    expect(nfe).toBe(19)
+    expect(estimateKcalPerKg(bag)).toBe(Math.round((3.5 * 42 + 8.5 * 16 + 3.5 * 19) * 10))
+    expect(estimateKcalPerKg({ ...bag, ashPct: null })).toBeNull()
+    const items = planNext24Hours(now, pet({ weightKg: 3.4, ageYears: 0, ageMonths: 7 }), dayGrid, empty(), bag)
+    const meal = items.find((item) => item.purposes.includes("meal"))
+    expect(meal!.reason).toMatch(/\d+\s*克/)
+    expect(meal!.reason).toContain("按成分估算")
+    expect(meal!.ruleIds).toContain("meal-me-atwater")
+    expect(sourceById("meal-me-atwater")?.grade).toBe("guideline")
+    const labeled = planNext24Hours(now, pet({ weightKg: 12 }), dayGrid, empty(), { ...bag, kcalPerKg: 3500 })
+    expect(labeled.find((item) => item.purposes.includes("meal"))!.ruleIds).not.toContain("meal-me-atwater")
+  })
+
+  it("splits adult energy into two servings using AAHA coefficients", () => {
+    const energy = dailyEnergyKcal(pet({ weightKg: 12 }))
+    const water = dailyWaterMl(pet({ weightKg: 12 }))
+    expect(energy!.low).toBeCloseTo(70 * 12 ** 0.75 * 1.4)
+    expect(energy!.high).toBeCloseTo(70 * 12 ** 0.75 * 1.6)
+    expect(water).toEqual({ low: 600, high: 720 })
+    const serving = servingOf(energy!, 2)
+    expect(serving.low).toBeGreaterThan(300)
+    expect(serving.high).toBeLessThan(400)
+  })
+
+  it("sums logged meal grams and water milliliters inside the last day", () => {
+    const meals = [
+      { id: "a", at: local(2026, 6, 15, 7, 0).toISOString(), grams: 110 },
+      { id: "b", at: local(2026, 6, 14, 6, 0).toISOString(), grams: 90 },
+      { id: "c", at: local(2026, 6, 15, 13, 30).toISOString(), grams: null },
+    ]
+    const waters = [
+      { id: "w1", at: local(2026, 6, 15, 8, 0).toISOString(), ml: 200 },
+      { id: "w2", at: local(2026, 6, 15, 12, 0).toISOString(), ml: null },
+    ]
+    expect(loggedMealGrams(meals, local(2026, 6, 14, 7, 0), local(2026, 6, 15, 15, 0))).toEqual({
+      grams: 110,
+      missing: 1,
+    })
+    expect(loggedWaterMl(waters, local(2026, 6, 14, 7, 0), local(2026, 6, 15, 15, 0))).toEqual({
+      ml: 200,
+      missing: 1,
+    })
+    expect(suggestedWaterMl(pet({ weightKg: 12 }))).toBe(330)
+    expect(
+      suggestedMealGrams(pet({ weightKg: 12 }), {
+        name: "试验粮",
+        kcalPerKg: 3500,
+        proteinPct: null,
+        fatPct: null,
+        fiberPct: null,
+        moisturePct: null,
+      }),
+    ).toBeGreaterThan(80)
+  })
+
+  it("keeps one outing inside the late window and skips a 4am trip when morning is close", () => {
+    const late = local(2026, 6, 15, 21, 50)
+    const windows: TimeWindow[] = [
+      { start: "07:00", end: "08:30" },
+      { start: "12:00", end: "13:00" },
+      { start: "18:00", end: "20:00" },
+      { start: "21:30", end: "22:30" },
+    ]
+    const items = planNext24Hours(late, pet(), windows, empty())
+    const tonight = items.filter((item) => {
+      const time = new Date(item.at)
+      return time.getDate() === 15 && time.getHours() >= 21
+    })
+    expect(tonight).toHaveLength(1)
+    expect(new Date(tonight[0]!.at).getHours()).toBe(21)
+    expect(new Date(tonight[0]!.at).getMinutes()).toBe(50)
+    expect(items.some((item) => new Date(item.at).getHours() === 4)).toBe(false)
+    expect(items.some((item) => item.reason.includes("夜里略长于 8 小时"))).toBe(true)
+  })
+
+  it("drops the just-finished pee, poop, and one walk after those are logged", () => {
+    const at = local(2026, 12, 14, 11, 20)
+    const windows: TimeWindow[] = [
+      { start: "07:00", end: "08:30" },
+      { start: "12:00", end: "13:00" },
+      { start: "18:00", end: "20:00" },
+      { start: "21:30", end: "22:30" },
+    ]
+    const dog = pet({ ageYears: 0, ageMonths: 7, weightKg: 3.4, sex: "male", breed: "" })
+    const items = planNext24Hours(at, dog, windows, {
+      meals: [{ id: "m", at: local(2026, 12, 14, 11, 0).toISOString(), grams: 55 }],
+      waters: [{ id: "w", at: local(2026, 12, 14, 11, 5).toISOString(), ml: 80 }],
+      walks: [{ id: "k", at: local(2026, 12, 14, 11, 10).toISOString(), durationMin: 15, pooped: true, peed: true }],
+    })
+    const noon = items.filter((item) => {
+      const time = new Date(item.at)
+      return time.getDate() === 14 && time.getHours() === 12
+    })
+    expect(noon.some((item) => item.purposes.includes("pee") || item.purposes.includes("poop"))).toBe(false)
+    expect(items.filter((item) => item.purposes.includes("exercise") && new Date(item.at).getDate() === 14)).toHaveLength(1)
+    expect(
+      items.some((item) => new Date(item.at).getDate() === 14 && item.reason.includes("饭后 2 小时内")),
+    ).toBe(false)
+  })
+
+  it("puts the leftover grams on the meals still ahead today", () => {
+    const at = local(2026, 12, 14, 11, 20)
+    const dog = pet({ ageYears: 0, ageMonths: 7, weightKg: 3.4, neutered: null })
+    const bag: Food = {
+      name: "肆点",
+      kcalPerKg: null,
+      proteinPct: 42,
+      fatPct: 16,
+      fiberPct: 5,
+      moisturePct: 10,
+      ashPct: 10,
+    }
+    const events: Events = {
+      ...empty(),
+      meals: [{ id: "m", at: local(2026, 12, 14, 11, 0).toISOString(), grams: 55 }],
+    }
+    const items = planNext24Hours(at, dog, dayGrid, events, bag)
+    const todayMeal = items.find((item) => item.purposes.includes("meal") && new Date(item.at).getDate() === 14)
+    expect(todayMeal).toBeDefined()
+    expect(todayMeal!.reason).toMatch(/还剩/)
+    expect(todayMeal!.reason).not.toMatch(/这一顿大约 55/)
+    expect(remainingMealGrams(dog, bag, events.meals, [], at)).toBeLessThan(55)
+  })
+
+  it("stops scheduling today's water once the logged amount reaches the daily high", () => {
+    const at = local(2026, 6, 15, 9, 0)
+    const dog = pet({ weightKg: 12 })
+    const items = planNext24Hours(at, dog, dayGrid, {
+      ...empty(),
+      waters: [{ id: "w", at: local(2026, 6, 15, 8, 0).toISOString(), ml: 720 }],
+    })
+    const todayWater = items.filter((item) => item.purposes.includes("water") && new Date(item.at).getDate() === 15)
+    expect(todayWater).toHaveLength(0)
+  })
+
+  it("moves a deferred outing to the next window and says the gap grew", () => {
+    const windows: TimeWindow[] = [
+      { start: "07:00", end: "08:30" },
+      { start: "12:00", end: "13:00" },
+      { start: "18:00", end: "20:00" },
+      { start: "21:30", end: "22:30" },
+    ]
+    const base = planNext24Hours(now, pet(), windows, empty())
+    const first = base[0]!
+    const items = planNext24Hours(now, pet(), windows, empty(), null, [first.idealAt])
+    expect(items.some((item) => item.idealAt === first.idealAt && item.at === first.at)).toBe(false)
+    expect(items.some((item) => item.reason.includes("这一档先不做"))).toBe(true)
+  })
+
+  it("does not add a window breakfast beside a logged 11:00 meal clock", () => {
+    const at = local(2026, 12, 14, 6, 30)
+    const windows: TimeWindow[] = [
+      { start: "07:00", end: "08:30" },
+      { start: "12:00", end: "13:00" },
+      { start: "18:00", end: "20:00" },
+      { start: "21:30", end: "22:30" },
+    ]
+    const items = planNext24Hours(
+      at,
+      pet({ ageYears: 0, ageMonths: 7, weightKg: 3.4 }),
+      windows,
+      { ...empty(), meals: [{ id: "m", at: local(2026, 12, 13, 11, 0).toISOString(), grams: 55 }] },
+    )
+    const today = items.filter((item) => item.purposes.includes("meal") && new Date(item.at).getDate() === 14)
+    const hours = today.map((item) => new Date(item.at).getHours())
+    expect(hours).toContain(11)
+    expect(hours).not.toContain(7)
   })
 })
