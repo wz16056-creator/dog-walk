@@ -144,6 +144,31 @@ export function suggestedWaterMl(pet: Pet): number | null {
   return Math.round((serving.low + serving.high) / 2)
 }
 
+export function remainingWaterRange(
+  pet: Pet,
+  waters: WaterEvent[],
+  now: Date,
+): { low: number; high: number } | null {
+  const water = dailyWaterMl(pet)
+  if (!water) return null
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+  const logged = loggedWaterMl(waters, start, now).ml
+  return {
+    low: Math.max(0, water.low - logged),
+    high: Math.max(0, water.high - logged),
+  }
+}
+
+export function nextWaterMl(pet: Pet, waters: WaterEvent[], now: Date, slotsLeft = 1): number | null {
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+  const logged = loggedWaterMl(waters, start, now).ml
+  if (logged <= 0) return suggestedWaterMl(pet)
+  const left = remainingWaterRange(pet, waters, now)
+  if (!left || left.high <= 0) return null
+  const slots = Math.max(1, slotsLeft)
+  return Math.max(1, Math.round((left.low + left.high) / 2 / slots))
+}
+
 export function loggedMealGrams(meals: MealEvent[], since: Date, until: Date): { grams: number; missing: number } {
   let grams = 0
   let missing = 0

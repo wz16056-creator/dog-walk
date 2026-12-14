@@ -7,6 +7,7 @@ import {
   loggedMealGrams,
   loggedWaterMl,
   mealsPerDay,
+  nextWaterMl,
   suggestedMealGrams,
   suggestedWaterMl,
 } from "./domain/care"
@@ -42,6 +43,7 @@ let notifiedKey = ""
 let lastItems: PlanItem[] = []
 let recordFilter: "all" | "meal" | "water" | "walk" | "snack" = "all"
 let undo: { kind: "meal" | "water" | "walk" | "snack"; row: MealEvent | WaterEvent | WalkEvent | SnackEvent } | null = null
+let openLogKey = ""
 
 boot()
 bind()
@@ -335,7 +337,7 @@ function prefillNext(link: HTMLAnchorElement): void {
   }
   if (kind === "water") {
     setValue("water-at", at)
-    const ml = suggestedWaterMl(state.pet)
+    const ml = nextWaterMl(state.pet, state.events.waters, new Date(), todayWaterSlots())
     if (ml != null) setValue("water-ml", String(ml))
     return
   }
@@ -470,7 +472,7 @@ function recordHtml(row: RecordRow): string {
         <p>${esc(formatWhen(row.at))}</p>
       </div>
       <div class="record-actions">
-        <button class="btn btn--quiet" type="button" data-edit-record="${esc(row.kind)}:${esc(row.id)}">修改</button>
+        <button class="btn btn--quiet" type="button" data-edit-record="${esc(row.kind)}:${esc(row.id)}">${editLabel(row)}</button>
         <button class="btn btn--quiet" type="button" data-remove-record="${esc(row.kind)}:${esc(row.id)}">删除这条</button>
       </div>
     </article>
@@ -484,7 +486,7 @@ function editRecordHtml(row: RecordRow): string {
     return `
       <article class="record record--edit">
         <div class="record-edit">
-          <strong>修改吃饭</strong>
+          <strong>${meal?.grams == null ? "补克重" : "修改吃饭"}</strong>
           <label class="field" for="edit-at">时间<input id="edit-at" data-when="datetime" value="${esc(at)}" /></label>
           <label class="field" for="edit-grams">克重<input id="edit-grams" type="number" min="1" step="1" value="${meal?.grams ?? ""}" /></label>
           <p id="edit-error" class="log-error" hidden>克重要写成大于 0 的数，或者留空。</p>
@@ -624,7 +626,7 @@ function refreshPlan(): void {
   if (range) {
     range.textContent = ready
       ? `从现在到 ${until}，会跨到明天。必须出门的事先做。吃饭和喝水可以一起做。`
-      : "先写下名字、年龄、体重、性别和精力。"
+      : "先写下名字、年龄、体重和性别。"
   }
   const balance = document.querySelector("#today-balance")
   if (balance) balance.innerHTML = ready ? balanceHtml(now) : ""
@@ -666,7 +668,7 @@ function refreshPlan(): void {
   prefillAmounts()
   if (!sheet) return
   if (!ready) {
-    sheet.innerHTML = `<p class="empty">先到设置里写下名字、年龄、体重、性别和精力。品种只作记录。</p>`
+    sheet.innerHTML = `<p class="empty">先到设置里写下名字、年龄、体重和性别。品种只作记录。</p>`
     return
   }
   if (items.length === 0) {
@@ -678,14 +680,18 @@ function refreshPlan(): void {
 
 function nextHtml(item: PlanItem | undefined, ready: boolean, now: Date): string {
   if (!item) {
-    const line = ready ? "从现在起 24 小时里没有安排。" : "先写下名字、年龄、体重、性别和精力。"
-    return `<p class="eyebrow">下一件</p><p class="clock">—</p><p>${line}</p>`
+    const title = document.querySelector("#hero-h")
+    if (title) title.textContent = "下一件"
+    const line = ready ? "从现在起 24 小时里没有安排。" : "先写下名字、年龄、体重和性别。"
+    return `<p class="clock">—</p><p>${line}</p>`
   }
   const late = isLate(item, now)
   const what = actionLine(item)
   const clock = formatClock(item.at)
   const line = late ? `本应在 ${formatClock(item.idealAt)}，现在做。${what}` : what
-  return `<p class="eyebrow">${late ? "已过点" : "下一件"}</p><p class="clock">${esc(clock)}</p><p>${esc(line)}</p>`
+  const title = document.querySelector("#hero-h")
+  if (title) title.textContent = late ? "已过点" : "下一件"
+  return `<p class="clock">${esc(clock)}</p><p>${esc(line)}</p>`
 }
 
 function planList(items: PlanItem[]): string {
@@ -794,13 +800,32 @@ function refreshFoodEnergy(): void {
 
 function prefillAmounts(): void {
   if (value("meal-grams") === "") {
-    const grams = suggestedMealGrams(state.pet, state.food)
+    const grams = suggestedMealGrams(state.pet, state.food, state.events.meals, state.events.snacks ?? [], new Date())
     if (grams != null) setValue("meal-grams", String(grams))
   }
   if (value("water-ml") === "") {
-    const ml = suggestedWaterMl(state.pet)
+    const ml = nextWaterMl(state.pet, state.events.waters, new Date(), todayWaterSlots())
     if (ml != null) setValue("water-ml", String(ml))
+    else {
+      const fallback = suggestedWaterMl(state.pet)
+      if (fallback != null) setValue("water-ml", String(fallback))
+    }
   }
+}
+
+function todayWaterSlots(): number {
+  const now = new Date()
+  return lastItems.filter((item) => item.purposes.includes("water") && sameDay(new Date(item.at), now)).length
+}
+
+function sameDay(left: Date, right: Date): boolean {
+  return left.getFullYear() === right.getFullYear() && left.getMonth() === right.getMonth() && left.getDate() === right.getDate()
+}
+
+function editLabel(row: RecordRow): string {
+  if (row.kind !== "meal") return "修改"
+  const meal = state.events.meals.find((item) => item.id === row.id)
+  return meal?.grams == null ? "补克重" : "修改"
 }
 
 function showLogError(id: string, on: boolean): void {
@@ -909,7 +934,9 @@ function dayLabel(iso: string): string {
 }
 
 function isLate(item: PlanItem, now: Date): boolean {
-  return new Date(item.idealAt).getTime() < now.getTime() - 60_000
+  const idealLate = new Date(item.idealAt).getTime() < now.getTime() - 60_000
+  const stillDueNow = new Date(item.at).getTime() <= now.getTime() + 60_000
+  return idealLate && stillDueNow
 }
 
 function logKind(item: PlanItem): "meal" | "water" | "walk" {
@@ -938,6 +965,14 @@ function shortReason(reason: string): string {
   return reason.replace(/一天大约两次里的另一次。?/g, "").replace(/今天的一次散步。?/g, "").trim()
 }
 
+function snacksToday(now: Date): number {
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+  return (state.events.snacks ?? []).reduce((sum, snack) => {
+    const at = new Date(snack.at)
+    return at >= start && at <= now ? sum + snack.grams : sum
+  }, 0)
+}
+
 function balanceHtml(now: Date): string {
   const start = new Date(now.getFullYear(), now.getMonth(), now.getDate())
   const meals = loggedMealGrams(state.events.meals, start, now)
@@ -949,8 +984,8 @@ function balanceHtml(now: Date): string {
   if (energy && density) {
     const grams = gramsForKcal(energy, density.kcalPerKg)
     if (grams) {
-      const leftLow = Math.max(0, grams.low - meals.grams)
-      const leftHigh = Math.max(0, grams.high - meals.grams)
+      const leftLow = Math.max(0, grams.low - meals.grams - snacksToday(now))
+      const leftHigh = Math.max(0, grams.high - meals.grams - snacksToday(now))
       lines.push(
         `今天吃饭：建议 ${grams.low === grams.high ? grams.low : `${grams.low}–${grams.high}`} 克，已记 ${formatAmount(meals.grams)} 克，还剩大约 ${leftLow === leftHigh ? leftLow : `${leftLow}–${leftHigh}`} 克。`,
       )
@@ -966,10 +1001,7 @@ function balanceHtml(now: Date): string {
       `今天喝水：全天建议 ${water.low}–${water.high} 毫升，已记 ${formatAmount(waters.ml)} 毫升，按记录还差大约 ${leftLow}–${leftHigh} 毫升。碗里保持有清水。`,
     )
   }
-  const snacks = (state.events.snacks ?? []).reduce((sum, snack) => {
-    const at = new Date(snack.at)
-    return at >= start && at <= now ? sum + snack.grams : sum
-  }, 0)
+  const snacks = snacksToday(now)
   if (snacks > 0) lines.push(`今天零食已记 ${formatAmount(snacks)} 克，算进还剩的克数。`)
   if (state.pet.energy === "high") lines.push("精力偏高只多一次出门。喂量仍按维持量，体况变化时按兽医给的目标调整。")
   lines.push(`今天按 ${mealsPerDay(state.pet)} 顿安排。结余只算今天。`)
@@ -1035,8 +1067,6 @@ function maybeNotify(item: PlanItem | undefined, now: Date): void {
   new Notification("今天的安排", { body: `已过点。${actionLine(item)}` })
 }
 
-let openLogKey = ""
-
 function openNextLog(item: PlanItem, focus: boolean): void {
   const mount = document.querySelector("#next-log")
   if (!(mount instanceof HTMLElement)) return
@@ -1051,11 +1081,15 @@ function openNextLog(item: PlanItem, focus: boolean): void {
   showWrap("next-pee-wrap", outing)
   if (openLogKey !== key) {
     openLogKey = key
-    setValue("next-at", toLocalInput(new Date(item.at)))
+    setValue("next-at", toLocalInput(new Date()))
     const grams = suggestedMealGrams(state.pet, state.food, state.events.meals, state.events.snacks ?? [], new Date())
     if (meal && grams != null) setValue("next-grams", String(grams))
-    const ml = suggestedWaterMl(state.pet)
+    const ml = nextWaterMl(state.pet, state.events.waters, new Date(), todayWaterSlots())
     if (water && ml != null) setValue("next-ml", String(ml))
+    else if (water) {
+      const fallback = suggestedWaterMl(state.pet)
+      if (fallback != null) setValue("next-ml", String(fallback))
+    }
     setChecked("next-pee", item.purposes.includes("pee"))
     setChecked("next-poop", item.purposes.includes("poop"))
   }

@@ -86,7 +86,8 @@ h3 { font-size: 21px; margin: 36px 0 12px; }
 
 .hero { padding: 72px 0 96px; text-align: center; }
 .hero .lead { margin-inline: auto; }
-.next { margin: 48px auto 32px; max-width: 22em; }
+.hero-title { font-size: clamp(28px, 5vw, 40px); }
+.next { margin: 20px auto 32px; max-width: 22em; }
 .clock {
   margin: 4px 0 8px;
   font-size: clamp(56px, 10vw, 80px);
@@ -357,6 +358,7 @@ footer p { margin: 0; max-width: 52em; }
   .nav nav { display: none; }
   body { padding-bottom: 72px; }
   .hero { padding: 40px 0 48px; }
+  .record .record-actions { margin-top: 12px; }
   .dock {
     display: grid;
     grid-template-columns: repeat(3, 1fr);

@@ -438,6 +438,42 @@ describe("planNext24Hours", () => {
     expect(remainingMealGrams(dog, bag, events.meals, [], at)).toBeLessThan(55)
   })
 
+  it("writes later water from the milliliters still left today", () => {
+    const at = local(2026, 6, 15, 9, 0)
+    const dog = pet({ weightKg: 12 })
+    const items = planNext24Hours(at, dog, dayGrid, {
+      ...empty(),
+      waters: [{ id: "w", at: local(2026, 6, 15, 8, 0).toISOString(), ml: 200 }],
+    })
+    const todayWater = items.find((item) => item.purposes.includes("water") && new Date(item.at).getDate() === 15)
+    expect(todayWater).toBeDefined()
+    expect(todayWater!.reason).toMatch(/还剩/)
+    expect(todayWater!.reason).not.toMatch(/这一次大约按全天水量拆开/)
+    expect(todayWater!.reason).not.toContain("碗里保持有清水")
+  })
+
+  it("subtracts snack grams from the meals still ahead today", () => {
+    const at = local(2026, 12, 14, 11, 20)
+    const dog = pet({ ageYears: 0, ageMonths: 7, weightKg: 3.4, neutered: null })
+    const bag: Food = {
+      name: "肆点",
+      kcalPerKg: null,
+      proteinPct: 42,
+      fatPct: 16,
+      fiberPct: 5,
+      moisturePct: 10,
+      ashPct: 10,
+    }
+    const meals = [{ id: "m", at: local(2026, 12, 14, 11, 0).toISOString(), grams: 55 }]
+    const snacks = [{ id: "s", at: local(2026, 12, 14, 11, 12).toISOString(), grams: 10 }]
+    const withoutSnack = remainingMealGrams(dog, bag, meals, [], at)
+    const withSnack = remainingMealGrams(dog, bag, meals, snacks, at)
+    expect(withSnack).toBeLessThan(withoutSnack!)
+    const items = planNext24Hours(at, dog, dayGrid, { ...empty(), meals, snacks }, bag)
+    const todayMeal = items.find((item) => item.purposes.includes("meal") && new Date(item.at).getDate() === 14)
+    expect(todayMeal!.reason).toContain(`还剩大约 ${withSnack} 克`)
+  })
+
   it("stops scheduling today's water once the logged amount reaches the daily high", () => {
     const at = local(2026, 6, 15, 9, 0)
     const dog = pet({ weightKg: 12 })
@@ -447,6 +483,25 @@ describe("planNext24Hours", () => {
     })
     const todayWater = items.filter((item) => item.purposes.includes("water") && new Date(item.at).getDate() === 15)
     expect(todayWater).toHaveLength(0)
+  })
+
+  it("keeps a deferred in-window outing on the next window after the clock moves", () => {
+    const windows: TimeWindow[] = [
+      { start: "07:00", end: "08:30" },
+      { start: "12:00", end: "13:00" },
+      { start: "18:00", end: "20:00" },
+      { start: "21:30", end: "22:30" },
+    ]
+    const at = local(2026, 12, 14, 18, 10)
+    const first = planNext24Hours(at, pet(), windows, empty())[0]!
+    const later = new Date(at.getTime() + 60_000)
+    const items = planNext24Hours(later, pet(), windows, empty(), null, [first.idealAt])
+    expect(items.some((item) => item.reason.includes("这一档先不做"))).toBe(true)
+    expect(items.some((item) => {
+      const time = new Date(item.at)
+      return time.getDate() === 14 && time.getHours() === 18
+    })).toBe(false)
+    expect(items.filter((item) => item.reason.includes("这一档先不做")).every((item) => item.reason.split("这一档先不做").length === 2)).toBe(true)
   })
 
   it("moves a deferred outing to the next window and says the gap grew", () => {

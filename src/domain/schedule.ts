@@ -8,6 +8,7 @@ import {
   loggedWaterMl,
   mealsPerDay,
   remainingMealGrams,
+  remainingWaterRange,
   servingOf,
 } from "./care"
 import type { Events, Food, Pet, PlanItem, Purpose, TimeWindow } from "./types"
@@ -68,9 +69,10 @@ export function planNext24Hours(
   raw.push(...poopItems(now, horizon, events, spans))
   raw.push(...exerciseItems(now, horizon, pet, events, spans))
   markMissingPoop(now, events, raw)
-  deferSkipped(raw, skips, spans, now, horizon)
+  const planned = finalize(raw, spans)
+  deferSkipped(planned, skips, spans, now, horizon)
 
-  return finalize(raw, spans)
+  return planned
     .filter((item) => item.at.getTime() >= now.getTime() && item.at.getTime() <= horizon.getTime())
     .map(toPlan)
 }
@@ -90,7 +92,8 @@ function peeItems(
   let safety = 0
 
   if (prev && prev.getTime() + intervalMs <= now.getTime()) {
-    items.push(peeRaw(now, now, !contains(now, spans), pet, false))
+    const due = new Date(prev.getTime() + intervalMs)
+    items.push(peeRaw(now, due, !contains(now, spans), pet, false))
     prev = new Date(now)
   }
 
@@ -141,7 +144,7 @@ function peeItems(
     }
 
     if (nextDue.getTime() <= now.getTime()) {
-      items.push(peeRaw(now, now, !contains(now, spans), pet, false))
+      items.push(peeRaw(now, nextDue, !contains(now, spans), pet, false))
       prev = new Date(now)
       continue
     }
@@ -238,7 +241,7 @@ function exerciseItems(now: Date, horizon: Date, pet: Pet, events: Events, spans
       ? new Date(now)
       : span.start
     if (at.getTime() < now.getTime() || at.getTime() > horizon.getTime()) continue
-    items.push(exerciseRaw(at, at, false, pet))
+    items.push(exerciseRaw(at, span.start, false, pet))
   }
   let guard = 0
   while (items.length < count && guard++ < count) {
@@ -282,6 +285,22 @@ function mealLine(
   return `${bag}${estimated}这一顿大约 ${formatSpan(grams)} 克（${formatSpan(mealServing)} 千卡）。`
 }
 
+function waterLine(
+  waterServing: { low: number; high: number } | null,
+  waterLeft: { low: number; high: number } | null,
+  waterLogged: number,
+  todaySlot: boolean,
+  todayWaterSlots: number,
+): string {
+  if (!waterServing || !waterLeft) return "先写下体重，才能估算这一次的水量。"
+  if (!todaySlot || waterLogged <= 0) return `这一次大约按全天水量拆开，${formatRange(waterServing, "毫升")}。`
+  const slots = Math.max(1, todayWaterSlots)
+  const low = Math.round(waterLeft.low / slots)
+  const high = Math.round(waterLeft.high / slots)
+  const each = low === high ? String(low) : `${Math.min(low, high)}–${Math.max(low, high)}`
+  return `今天还剩大约 ${formatSpan(waterLeft)} 毫升，这一次大约 ${each} 毫升。`
+}
+
 function careItems(now: Date, horizon: Date, pet: Pet, events: Events, spans: Interval[], food: Food | null): Raw[] {
   const times = mealTimes(now, horizon, pet, events, spans)
   const servings = mealsPerDay(pet)
@@ -299,6 +318,15 @@ function careItems(now: Date, horizon: Date, pet: Pet, events: Events, spans: In
   const leftover = eatenToday > 0 && food ? remainingMealGrams(pet, food, events.meals, events.snacks ?? [], now) : null
   const waterLogged = loggedWaterMl(events.waters, start, now).ml
   const waterDone = water != null && waterLogged >= water.high
+  const waterLeft = remainingWaterRange(pet, events.waters, now)
+  const drinksToday = (slotAt: Date) =>
+    events.waters.some((waterEvent) => {
+      const drunk = new Date(waterEvent.at).getTime()
+      return drunk <= slotAt.getTime() && slotAt.getTime() - drunk <= 90 * 60 * 1000 && drunk <= now.getTime()
+    })
+  const todayWaterSlots = times.filter(
+    (slot) => sameCalendarDay(slot.at, now) && !waterDone && !drinksToday(slot.at),
+  ).length
   const items: Raw[] = []
   for (const slot of times) {
     const clockIds = slot.fromLog ? (["meal-clock-assumption"] as const) : (["meal-on-window"] as const)
@@ -316,11 +344,7 @@ function careItems(now: Date, horizon: Date, pet: Pet, events: Events, spans: In
       reason: mealLine(mealServing, grams, food, todaySlot ? leftover : null),
     })
     if (todaySlot && waterDone) continue
-    const drankRecently = events.waters.some((waterEvent) => {
-      const drunk = new Date(waterEvent.at).getTime()
-      return drunk <= slot.at.getTime() && slot.at.getTime() - drunk <= 90 * 60 * 1000 && drunk <= now.getTime()
-    })
-    if (drankRecently) continue
+    if (drinksToday(slot.at)) continue
     items.push({
       at: slot.at,
       idealAt: slot.ideal,
@@ -328,9 +352,7 @@ function careItems(now: Date, horizon: Date, pet: Pet, events: Events, spans: In
       outsideWindow: false,
       priorityPoopCheck: false,
       ruleIds: ["water-ml-kg", "meals-per-day"],
-      reason: waterServing
-        ? `这一次大约按全天水量拆开，${formatRange(waterServing, "毫升")}。碗里保持有清水。`
-        : "先写下体重，才能估算这一次的水量。碗里保持有清水。",
+      reason: waterLine(waterServing, waterLeft, waterLogged, todaySlot, todayWaterSlots),
     })
   }
   return items
@@ -380,7 +402,7 @@ function mealTimes(
           now.getTime() >= span.start.getTime() && now.getTime() <= span.end.getTime()
             ? new Date(now)
             : new Date(span.start)
-        return { at, ideal: at, fromLog: false }
+        return { at, ideal: new Date(span.start), fromLog: false }
       })
       .filter((slot) => slot.at.getTime() >= now.getTime() && slot.at.getTime() <= horizon.getTime())
     const loggedThatDay = slots.some((item) => sameCalendarDay(item.at, day) && item.fromLog)
@@ -765,15 +787,22 @@ function farthestFirst(
   })
 }
 
+function sameDeferredSlot(item: Raw, skippedAt: Date, spans: Interval[]): boolean {
+  if (Number.isNaN(skippedAt.getTime())) return false
+  if (item.idealAt.getTime() === skippedAt.getTime() || item.at.getTime() === skippedAt.getTime()) return true
+  return shareWindow(item.at, skippedAt, spans) || shareWindow(item.idealAt, skippedAt, spans)
+}
+
 function deferSkipped(items: Raw[], skips: string[], spans: Interval[], now: Date, horizon: Date): void {
   if (skips.length === 0) return
-  const skipped = new Set(skips)
   for (const item of items) {
-    if (!skipped.has(item.idealAt.toISOString())) continue
+    const hit = skips.some((skip) => sameDeferredSlot(item, new Date(skip), spans))
+    if (!hit) continue
     const next = spans
       .map((span) => span.start)
       .filter(
         (start) =>
+          start.getTime() > item.idealAt.getTime() &&
           start.getTime() > item.at.getTime() &&
           start.getTime() >= now.getTime() &&
           start.getTime() <= horizon.getTime(),

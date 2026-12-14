@@ -21,8 +21,7 @@
     <main id="top">
       <section class="hero" aria-labelledby="hero-h">
         <div class="wrap">
-          <p class="eyebrow">今天</p>
-          <h1 id="hero-h">现在要做的事</h1>
+          <h1 id="hero-h" class="hero-title">下一件</h1>
           <div id="next" class="next">
             <p class="eyebrow">下一件</p>
             <p class="clock">—</p>
@@ -71,7 +70,7 @@
               <summary>另记喝水</summary>
               <label class="field" for="water-at">时间<input id="water-at" data-when="datetime" /></label>
               <label class="field" for="water-ml">毫升<input id="water-ml" type="number" min="1" step="1" /></label>
-              <p class="hint">这是量到的毫升。全天建议量在上面，碗里保持有清水。</p>
+              <p class="hint">这是量到的毫升。全天建议量和还剩多少在上面。</p>
               <p id="water-error" class="log-error" hidden>记下喝水需要填写毫升。</p>
               <button class="btn" id="add-water" type="button">记下喝水</button>
             </details>
